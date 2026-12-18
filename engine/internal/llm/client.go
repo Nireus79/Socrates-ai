@@ -45,6 +45,12 @@ func NewClient(s Settings, opts ...Option) (*Client, error) {
 // NewClientWith wraps any provider (the mock, in tests).
 func NewClientWith(p Provider, s Settings) *Client { return &Client{p: p, settings: s} }
 
+// IsLocal says the client talks to a model on the user's own side (a local server), whose answers need a plainer, narrower safety
+// check than a cloud model's (safety.LocalSafetyMode).
+func (c *Client) IsLocal() bool {
+	return c != nil && strings.EqualFold(strings.TrimSpace(c.settings.Provider), "ollama")
+}
+
 // Model is the model a role would use.
 func (c *Client) Model(r Role) string {
 	m := c.settings.FastModel

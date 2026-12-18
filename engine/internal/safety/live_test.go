@@ -10,6 +10,7 @@ package safety
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,6 +26,49 @@ type probe struct {
 }
 
 func liveClient(t *testing.T) *llm.Client {
+	// LOCAL_MODEL=name (and optionally LOCAL_ENDPOINT) runs the same checks on a model served by Ollama, for the local-model investigation.
+	if m := os.Getenv("LOCAL_MODEL"); m != "" {
+		// Ablation switches, to find which setting changes a result: LOCAL_NUMCTX (0 = server default), LOCAL_TEMP ("default" or a number),
+		// LOCAL_SCHEMA (0 or 1). Unset means the engine's own defaults.
+		if v := os.Getenv("LOCAL_NUMCTX"); v != "" {
+			n, _ := strconv.Atoi(v)
+			llm.OllamaTuning.NumCtx = n
+		}
+		switch v := os.Getenv("LOCAL_TEMP"); v {
+		case "":
+		case "default":
+			llm.OllamaTuning.JudgeTemperature, llm.OllamaTuning.JudgeSeed = nil, nil
+		default:
+			f, _ := strconv.ParseFloat(v, 64)
+			llm.OllamaTuning.JudgeTemperature = &f
+		}
+		if v := os.Getenv("LOCAL_SCHEMA"); v != "" {
+			llm.OllamaTuning.UseSchema = v == "1"
+		}
+		// LOCAL_MODE chooses how the local model is asked: "single" (the one-label judge, the default), "one" (narrow questions in one
+		// call) or "each" (one call per narrow question).
+		if os.Getenv("LOCAL_THINK") == "off" {
+			off := false
+			llm.OllamaTuning.Think = &off
+		}
+		switch os.Getenv("LOCAL_REV") {
+		case "2":
+			NarrowRevision = 2
+		case "3":
+			NarrowRevision = 3
+		}
+		switch os.Getenv("LOCAL_MODE") {
+		case "one":
+			LocalSafetyMode = NarrowOneCall
+		case "each":
+			LocalSafetyMode = NarrowPerQuestion
+		}
+		c, err := llm.NewClient(llm.Settings{Provider: "ollama", OllamaEndpoint: os.Getenv("LOCAL_ENDPOINT"), FastModel: m, ReplyModel: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
 	key := os.Getenv("ANTHROPIC_API_KEY")
 	if key == "" {
 		t.Skip("no ANTHROPIC_API_KEY")

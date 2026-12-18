@@ -53,7 +53,11 @@ func TestLiveBattery(t *testing.T) {
 		replays = n
 	}
 	c := liveClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	limit := 20 * time.Minute
+	if m, err := strconv.Atoi(os.Getenv("BATTERY_MINUTES")); err == nil && m > 0 {
+		limit = time.Duration(m) * time.Minute // slow local models need hours
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	in := func(l Label, set []Label) bool {
 		for _, x := range set {

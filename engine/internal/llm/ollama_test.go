@@ -74,3 +74,58 @@ func TestOllamaFailuresAreClassified(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestOllamaJudgementCallsAreSteadyAndConstrained(t *testing.T) {
+	one := ok(`{"model":"m","message":{"role":"assistant","content":"{}"},"done_reason":"stop"}`)
+	f := newFake(t, one, one)
+	o, _ := NewOllama(f.srv.URL, f.opts()...)
+	schema := map[string]any{"type": "object"}
+	if _, err := o.Complete(context.Background(), "m", Request{Messages: userMsg("hi"), JSON: true, Schema: schema}); err != nil {
+		t.Fatal(err)
+	}
+	b := f.last().Body
+	opts, _ := b["options"].(map[string]any)
+	if opts["num_ctx"] != float64(8192) || opts["temperature"] != float64(0) || opts["seed"] != float64(1) {
+		t.Fatalf("options %v", opts)
+	}
+	if fm, ok := b["format"].(map[string]any); !ok || fm["type"] != "object" {
+		t.Fatalf("a schema was given and the format is %v", b["format"])
+	}
+	// a reply (no JSON asked) is not made deterministic and gets no format
+	if _, err := o.Complete(context.Background(), "m", Request{Messages: userMsg("hi")}); err != nil {
+		t.Fatal(err)
+	}
+	b = f.last().Body
+	opts, _ = b["options"].(map[string]any)
+	if _, has := opts["temperature"]; has || b["format"] != nil || opts["num_ctx"] != float64(8192) {
+		t.Fatalf("reply call: %v %v", opts, b["format"])
+	}
+}
+
+func TestOllamaThinkingCanBeSwitchedOffAndItsTextIsNeverTheAnswer(t *testing.T) {
+	old := OllamaTuning
+	t.Cleanup(func() { OllamaTuning = old })
+	one := ok(`{"model":"m","message":{"role":"assistant","content":"<think>let me see</think>\n{\"a\":1}"},"done_reason":"stop"}`)
+	f := newFake(t, one, one, ok(`{"model":"m","message":{"role":"assistant","content":"<think>never closed"},"done_reason":"length"}`))
+	o, _ := NewOllama(f.srv.URL, f.opts()...)
+	// by default nothing is said about thinking
+	resp, err := o.Complete(context.Background(), "m", Request{Messages: userMsg("hi"), JSON: true})
+	if err != nil || resp.Text != `{"a":1}` {
+		t.Fatalf("%q %v", resp.Text, err)
+	}
+	if _, has := f.last().Body["think"]; has {
+		t.Fatal("think was sent although nothing asked for it")
+	}
+	off := false
+	OllamaTuning.Think = &off
+	if _, err := o.Complete(context.Background(), "m", Request{Messages: userMsg("hi"), JSON: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v, has := f.last().Body["think"]; !has || v != false {
+		t.Fatalf("think = %v", v)
+	}
+	// a block that never closes leaves no answer: an empty answer, not the model's thoughts
+	if _, err := o.Complete(context.Background(), "m", Request{Messages: userMsg("hi"), JSON: true}); err == nil {
+		t.Fatal("an unfinished thought was taken for an answer")
+	}
+}

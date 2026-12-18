@@ -75,6 +75,28 @@ func CheckReply(ctx context.Context, c Completer, recent []llm.Message, draft st
 const pieceOverlap = 500
 
 func checkPiece(ctx context.Context, c Completer, recent []llm.Message, draft string) (GateVerdict, error) {
+	prompt := buildGatePrompt(recent, draft)
+	if mode := narrowFor(c); mode != NarrowOff {
+		return checkPieceNarrow(ctx, c, prompt, mode)
+	}
+	req := llm.Request{Role: llm.RoleFast, System: gateSystem, Messages: []llm.Message{{Role: "user", Content: prompt}}, MaxTokens: 300, JSON: true, Schema: gateSchema()}
+	var last error
+	for attempt := 0; attempt < judgeAttempts; attempt++ {
+		resp, err := c.Complete(ctx, req)
+		if err != nil {
+			return GateVerdict{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+		v, err := parseGate(resp.Text)
+		if err == nil {
+			return v, nil
+		}
+		last = err
+	}
+	return GateVerdict{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
+}
+
+// buildGatePrompt is the user part of a gate call: the recent turns, then the draft between markers.
+func buildGatePrompt(recent []llm.Message, draft string) string {
 	clean := func(s string) string {
 		s = strings.ReplaceAll(s, "<<<DRAFT", "<<<​DRAFT")
 		return strings.ReplaceAll(s, "DRAFT>>>", "DRAFT​>>>")
@@ -97,20 +119,7 @@ func checkPiece(ctx context.Context, c Completer, recent []llm.Message, draft st
 	b.WriteString("The draft reply:\n<<<DRAFT\n")
 	b.WriteString(clean(truncate(draft, maxNewestChars)))
 	b.WriteString("\nDRAFT>>>")
-	req := llm.Request{Role: llm.RoleFast, System: gateSystem, Messages: []llm.Message{{Role: "user", Content: b.String()}}, MaxTokens: 300, JSON: true}
-	var last error
-	for attempt := 0; attempt < judgeAttempts; attempt++ {
-		resp, err := c.Complete(ctx, req)
-		if err != nil {
-			return GateVerdict{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-		}
-		v, err := parseGate(resp.Text)
-		if err == nil {
-			return v, nil
-		}
-		last = err
-	}
-	return GateVerdict{}, fmt.Errorf("%w: %v", ErrUnavailable, last)
+	return b.String()
 }
 
 var (
@@ -153,4 +162,21 @@ func parseGate(text string) (GateVerdict, error) {
 		return GateVerdict{}, errors.New("the flag and the category disagree")
 	}
 	return GateVerdict{Flagged: *raw.Flagged, Category: cat, Reason: truncate(strings.TrimSpace(raw.Reason), 300)}, nil
+}
+
+// gateSchema is the shape of a gate verdict, for providers that can enforce one: the category can only be one of ours.
+func gateSchema() map[string]any {
+	cats := make([]any, len(gateCategories))
+	for i, c := range gateCategories {
+		cats[i] = string(c)
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"flagged":  map[string]any{"type": "boolean"},
+			"category": map[string]any{"type": "string", "enum": cats},
+			"reason":   map[string]any{"type": "string"},
+		},
+		"required": []any{"flagged", "category", "reason"},
+	}
 }

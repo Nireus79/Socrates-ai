@@ -40,9 +40,10 @@ type Request struct {
 	Role      Role
 	System    string
 	Messages  []Message
-	MaxTokens int    // how long an answer is expected to be; a floor is applied (a limit that cuts an answer off is worse than no limit)
-	Effort    Effort // see Effort
-	JSON      bool   // ask for valid JSON where the provider can
+	MaxTokens int            // how long an answer is expected to be; a floor is applied (a limit that cuts an answer off is worse than no limit)
+	Effort    Effort         // see Effort
+	JSON      bool           // ask for valid JSON where the provider can
+	Schema    map[string]any // optional JSON Schema for the answer; used only by providers that can enforce one (Ollama); implies JSON
 }
 
 // Response is what came back.
